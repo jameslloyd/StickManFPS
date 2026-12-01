@@ -14,6 +14,7 @@ mono_crash.*.json
 
 # Generated test & screenshot artifacts
 app/shots/
+dist/
 
 # Local build, harness & workspace artifacts
 build-activity.log
