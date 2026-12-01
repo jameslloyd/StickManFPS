@@ -70,6 +70,10 @@ var overlay_panel: PanelContainer
 var scoreboard_vbox: VBoxContainer
 var ip_input: LineEdit
 var port_input: LineEdit
+var arena_env: Environment
+var graphics_quality: String = "BALANCED"
+var graphics_btn: Button
+var gpu_info_label: Label
 
 # Self-test state
 var self_test_start_pos: Vector3 = Vector3.ZERO
@@ -126,6 +130,7 @@ func _ready() -> void:
 
 	# 1. Build 3D Arena with simple geometry obstacles, roof neon strip lights, and photorealistic lighting
 	arena_data = ArenaBuilder.build_arena(self, is_headless)
+	arena_env = arena_data.get("environment", null)
 	spawns = arena_data["spawns"]
 	ceiling_lights = arena_data.get("ceiling_lights", [])
 
@@ -1159,10 +1164,38 @@ func _build_hud() -> void:
 	spectate_btn.pressed.connect(toggle_spectate_mode)
 	net_controls.add_child(spectate_btn)
 
+	var gfx_row := HBoxContainer.new()
+	gfx_row.add_theme_constant_override("separation", 12)
+	ov_vbox.add_child(gfx_row)
+
+	graphics_btn = Button.new()
+	graphics_btn.text = "Graphics: %s" % graphics_quality
+	graphics_btn.pressed.connect(_cycle_graphics_quality)
+	gfx_row.add_child(graphics_btn)
+
+	gpu_info_label = Label.new()
+	var gpu_name := RenderingServer.get_video_adapter_name()
+	if gpu_name == "":
+		gpu_name = "Headless"
+	gpu_info_label.text = "GPU: %s" % gpu_name
+	gpu_info_label.add_theme_color_override("font_color", Color(0.62, 0.82, 0.92))
+	gpu_info_label.add_theme_font_size_override("font_size", 13)
+	gfx_row.add_child(gpu_info_label)
+
 	var resume_btn := Button.new()
 	resume_btn.text = "Resume Match (TAB)"
 	resume_btn.pressed.connect(_toggle_overlay)
 	ov_vbox.add_child(resume_btn)
+
+func _cycle_graphics_quality() -> void:
+	var order := ["BALANCED", "PERFORMANCE", "ULTRA"]
+	var next_idx := (order.find(graphics_quality) + 1) % order.size()
+	graphics_quality = order[next_idx]
+	if not is_headless:
+		ArenaBuilder.apply_graphics_quality(arena_env, get_viewport(), graphics_quality)
+	if is_instance_valid(graphics_btn):
+		graphics_btn.text = "Graphics: %s" % graphics_quality
+	_push_kill_feed("GRAPHICS QUALITY: %s" % graphics_quality, Color(0.45, 0.92, 1.0))
 
 func _make_hud_box(bg: Color, border: Color) -> StyleBoxFlat:
 	var sb := StyleBoxFlat.new()

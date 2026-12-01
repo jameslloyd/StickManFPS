@@ -27,7 +27,7 @@ static func build_arena(parent: Node3D, is_headless: bool) -> Dictionary:
 
 	if not is_headless:
 		env.ssr_enabled = true
-		env.ssr_max_steps = 64
+		env.ssr_max_steps = 32
 		env.ssr_fade_in = 0.15
 		env.ssr_fade_out = 2.0
 		env.ssr_depth_tolerance = 0.2
@@ -44,8 +44,8 @@ static func build_arena(parent: Node3D, is_headless: bool) -> Dictionary:
 		env.sdfgi_enabled = true
 		env.sdfgi_use_occlusion = true
 		env.sdfgi_bounce_feedback = 0.85
-		env.sdfgi_cascades = 4
-		env.sdfgi_min_cell_size = 0.25
+		env.sdfgi_cascades = 2
+		env.sdfgi_min_cell_size = 0.35
 		env.sdfgi_energy = 1.25
 
 		env.glow_enabled = true
@@ -213,9 +213,45 @@ static func build_arena(parent: Node3D, is_headless: bool) -> Dictionary:
 
 	return {
 		"root": arena_root,
+		"environment": env,
 		"spawns": spawns,
 		"ceiling_lights": ceiling_lights
 	}
+
+static func apply_graphics_quality(env: Environment, viewport: Viewport, level: String) -> void:
+	if env == null or viewport == null:
+		return
+	match level:
+		"PERFORMANCE":
+			env.sdfgi_enabled = false
+			env.ssr_enabled = false
+			env.ssil_enabled = false
+			env.ssao_enabled = true
+			env.volumetric_fog_enabled = false
+			env.glow_enabled = true
+			viewport.msaa_3d = Viewport.MSAA_DISABLED
+		"ULTRA":
+			env.sdfgi_enabled = true
+			env.sdfgi_cascades = 4
+			env.sdfgi_min_cell_size = 0.25
+			env.ssr_enabled = true
+			env.ssr_max_steps = 64
+			env.ssil_enabled = true
+			env.ssao_enabled = true
+			env.volumetric_fog_enabled = true
+			env.glow_enabled = true
+			viewport.msaa_3d = Viewport.MSAA_4X
+		_: # BALANCED
+			env.sdfgi_enabled = true
+			env.sdfgi_cascades = 2
+			env.sdfgi_min_cell_size = 0.35
+			env.ssr_enabled = true
+			env.ssr_max_steps = 32
+			env.ssil_enabled = true
+			env.ssao_enabled = true
+			env.volumetric_fog_enabled = true
+			env.glow_enabled = true
+			viewport.msaa_3d = Viewport.MSAA_2X
 
 static func _build_ceiling_neon_strips(arena_root: Node3D) -> Array:
 	var lights_root := Node3D.new()
@@ -235,6 +271,11 @@ static func _build_ceiling_neon_strips(arena_root: Node3D) -> Array:
 		Color(0.88, 0.94, 1.0),   # Studio Daylight Blue-White
 		Color(0.80, 0.60, 1.0)    # Electric Violet
 	]
+
+	var shared_tube_mesh := BoxMesh.new()
+	shared_tube_mesh.size = Vector3(4.8, 0.10, 0.28)
+	var shared_rod_mesh := BoxMesh.new()
+	shared_rod_mesh.size = Vector3(4.75, 0.045, 0.045)
 
 	var ceiling_lights: Array = []
 	var strip_idx: int = 0
@@ -263,12 +304,10 @@ static func _build_ceiling_neon_strips(arena_root: Node3D) -> Array:
 			neon_mat.emission_energy_multiplier = 4.5
 			neon_mat.roughness = 0.08
 
-			# Glowing Neon Strip Tube
+			# Glowing Neon Strip Tube (shared BoxMesh for GPU batching)
 			var tube := MeshInstance3D.new()
 			tube.name = "NeonStrip_%d" % strip_idx
-			var tube_box := BoxMesh.new()
-			tube_box.size = Vector3(4.8, 0.10, 0.28)
-			tube.mesh = tube_box
+			tube.mesh = shared_tube_mesh
 			tube.material_override = neon_mat
 			tube.position = Vector3(x_pos, ARENA_HEIGHT - 0.22, z_pos)
 			tube.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
@@ -277,9 +316,7 @@ static func _build_ceiling_neon_strips(arena_root: Node3D) -> Array:
 			# Twin parallel neon rods inside each fixture for crisp specular reflections on the floor
 			for side in [-0.11, 0.11]:
 				var rod := MeshInstance3D.new()
-				var rod_mesh := BoxMesh.new()
-				rod_mesh.size = Vector3(4.75, 0.045, 0.045)
-				rod.mesh = rod_mesh
+				rod.mesh = shared_rod_mesh
 				rod.material_override = neon_mat
 				rod.position = Vector3(x_pos, ARENA_HEIGHT - 0.27, z_pos + side)
 				rod.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
