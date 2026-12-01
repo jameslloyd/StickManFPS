@@ -61,8 +61,8 @@ var score_header_label: Label
 var timer_label: Label
 var net_status_label: Label
 var kill_feed_vbox: VBoxContainer
-var hitmarker_label: Label
-var hitmarker_timer: float = 0.0
+var crosshair_root: Control
+var ads_zoom_label: Label
 var banner_label: Label
 
 # Scoreboard & Multiplayer Overlay
@@ -544,13 +544,6 @@ func _process(delta: float) -> void:
 			if is_instance_valid(mesh_node):
 				mesh_node.scale = Vector3(alpha_ratio, 1.0, alpha_ratio)
 
-	# Hitmarker fade
-	if hitmarker_timer > 0.0:
-		hitmarker_timer = maxf(0.0, hitmarker_timer - delta)
-		hitmarker_label.modulate.a = clampf(hitmarker_timer / 0.18, 0.0, 1.0)
-	else:
-		hitmarker_label.modulate.a = 0.0
-
 	# Respawn dead fighters & update match timer
 	if not match_over and screenshot_path == "" and self_test_path == "":
 		match_time_remaining = maxf(0.0, match_time_remaining - delta)
@@ -708,14 +701,10 @@ func _on_fighter_fired_shot(
 	from_pos: Vector3,
 	to_pos: Vector3,
 	color: Color,
-	hit_target: Object,
-	hit_head: bool
+	_hit_target: Object,
+	_hit_head: bool
 ) -> void:
 	_spawn_laser_tracer(from_pos, to_pos, color, 0.14)
-	if shooter == local_player and hit_target is StickFighter:
-		hitmarker_timer = 0.20
-		hitmarker_label.text = "✦ HEADSHOT ✦" if hit_head else "✕"
-		hitmarker_label.modulate = Color(1.0, 0.9, 0.2) if hit_head else Color(0.2, 1.0, 0.95)
 
 	if is_multiplayer_active and shooter == local_player:
 		_rpc_spawn_tracer.rpc(from_pos, to_pos, color)
@@ -894,6 +883,7 @@ func _rpc_sync_fighter_state(
 		var col := NEON_PALETTE[absi(f_id) % NEON_PALETTE.size()]
 		_spawn_fighter(f_id, "PEER-%d" % f_id, col, false, false, Transform3D(Basis.IDENTITY, pos), true)
 	var f: StickFighter = fighters[f_id]
+	var prev_hp := f.health
 	f.global_position = f.global_position.lerp(pos, 0.5)
 	f.yaw = p_yaw
 	f.pitch = p_pitch
@@ -901,6 +891,8 @@ func _rpc_sync_fighter_state(
 	f.armour = p_ap
 	f.kills = p_kills
 	f.deaths = p_deaths
+	if p_hp < prev_hp - 0.1:
+		f.trigger_hit_flash()
 
 @rpc("any_peer", "reliable")
 func _rpc_spawn_tracer(from_pos: Vector3, to_pos: Vector3, col: Color) -> void:
@@ -959,43 +951,47 @@ func _build_hud() -> void:
 	hud_root.add_child(kill_feed_vbox)
 	_push_kill_feed("NEON DEATHMATCH ARENA LIVE", Color(0.2, 0.95, 1.0))
 
-	# 3. Center Crosshair & Hitmarker
+	# 3. Center Crosshair & 1.5x Sight Indicator
 	var center_box := Control.new()
 	center_box.set_anchors_preset(Control.PRESET_CENTER)
 	hud_root.add_child(center_box)
+
+	crosshair_root = Control.new()
+	center_box.add_child(crosshair_root)
 
 	var ch_top := ColorRect.new()
 	ch_top.color = Color(0.2, 1.0, 0.95, 0.9)
 	ch_top.size = Vector2(2, 9)
 	ch_top.position = Vector2(-1, -14)
-	center_box.add_child(ch_top)
+	crosshair_root.add_child(ch_top)
 
 	var ch_bot := ColorRect.new()
 	ch_bot.color = Color(0.2, 1.0, 0.95, 0.9)
 	ch_bot.size = Vector2(2, 9)
 	ch_bot.position = Vector2(-1, 5)
-	center_box.add_child(ch_bot)
+	crosshair_root.add_child(ch_bot)
 
 	var ch_left := ColorRect.new()
 	ch_left.color = Color(0.2, 1.0, 0.95, 0.9)
 	ch_left.size = Vector2(9, 2)
 	ch_left.position = Vector2(-14, -1)
-	center_box.add_child(ch_left)
+	crosshair_root.add_child(ch_left)
 
 	var ch_right := ColorRect.new()
 	ch_right.color = Color(0.2, 1.0, 0.95, 0.9)
 	ch_right.size = Vector2(9, 2)
 	ch_right.position = Vector2(5, -1)
-	center_box.add_child(ch_right)
+	crosshair_root.add_child(ch_right)
 
-	hitmarker_label = Label.new()
-	hitmarker_label.text = "✕"
-	hitmarker_label.add_theme_font_size_override("font_size", 20)
-	hitmarker_label.position = Vector2(-70, 14)
-	hitmarker_label.custom_minimum_size = Vector2(140, 28)
-	hitmarker_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	hitmarker_label.modulate.a = 0.0
-	center_box.add_child(hitmarker_label)
+	ads_zoom_label = Label.new()
+	ads_zoom_label.text = "1.5×"
+	ads_zoom_label.add_theme_font_size_override("font_size", 13)
+	ads_zoom_label.add_theme_color_override("font_color", Color(0.35, 1.0, 0.95, 0.78))
+	ads_zoom_label.position = Vector2(-30, 56)
+	ads_zoom_label.custom_minimum_size = Vector2(60, 20)
+	ads_zoom_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	ads_zoom_label.visible = false
+	center_box.add_child(ads_zoom_label)
 
 	# 4. Bottom-Left Health & Armour Panel
 	var vitals_panel := PanelContainer.new()
@@ -1214,9 +1210,15 @@ func _update_hud() -> void:
 	elif hud_subject.is_reloading:
 		weapon_state_label.text = "RELOADING RIFLE (%.1fS)..." % maxf(0.0, hud_subject.reload_timer)
 	elif hud_subject.is_ads:
-		weapon_state_label.text = "NEON PULSE RIFLE  //  ADS"
+		weapon_state_label.text = "NEON PULSE RIFLE  //  1.5× SIGHT"
 	else:
 		weapon_state_label.text = "NEON PULSE RIFLE  //  AUTO"
+
+	var showing_ads_sight := (not is_spectate_mode and not local_player.is_dead and local_player.is_ads)
+	if is_instance_valid(crosshair_root):
+		crosshair_root.visible = (not is_spectate_mode and not local_player.is_dead and not showing_ads_sight)
+	if is_instance_valid(ads_zoom_label):
+		ads_zoom_label.visible = showing_ads_sight
 
 	ammo_label.text = "%d / %d" % [hud_subject.ammo_in_mag, hud_subject.reserve_ammo]
 

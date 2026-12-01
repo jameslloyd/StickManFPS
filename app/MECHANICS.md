@@ -23,7 +23,8 @@ Since this game is built from an original user request with no existing binary o
 | Parameter | Value | Unit | Source |
 | :--- | :--- | :--- | :--- |
 | Field of View | 82.0 | deg | estimated |
-| Aim Down Sights FOV | 62.0 | deg | estimated |
+| Rifle Sight Zoom | 1.5 | x | specified |
+| Aim Down Sights FOV (1.5×) | 54.67 | deg | derived |
 | Mouse Sensitivity | 0.0022 | rad/px | estimated |
 | Pitch Min | -85.0 | deg | estimated |
 | Pitch Max | 85.0 | deg | estimated |

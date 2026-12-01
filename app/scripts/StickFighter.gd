@@ -19,8 +19,10 @@ const STANDING_HEIGHT: float = 1.8
 const CROUCH_HEIGHT: float = 1.1
 
 const DEFAULT_FOV: float = 82.0
-const ADS_FOV: float = 62.0
+const RIFLE_ZOOM_FACTOR: float = 1.5
+const ADS_FOV: float = DEFAULT_FOV / RIFLE_ZOOM_FACTOR
 const MOUSE_SENSITIVITY: float = 0.0022
+const HIT_FLASH_DURATION: float = 0.16
 
 const RIFLE_DAMAGE: float = 25.0
 const HEADSHOT_MULTIPLIER: float = 1.6
@@ -140,9 +142,12 @@ var right_elbow_pivot: Node3D
 
 var stick_rifle_muzzle: Marker3D
 var stick_aura_light: OmniLight3D
-var stick_material: StandardMaterial3D
-var stick_core_material: StandardMaterial3D
+var stick_material: ShaderMaterial
+var stick_core_material: ShaderMaterial
+var hit_flash_timer: float = 0.0
 var third_person_meshes: Array[MeshInstance3D] = []
+
+static var _neon_health_shader: Shader = null
 
 func setup_fighter(
 	id: int,
@@ -197,27 +202,82 @@ func _ready() -> void:
 	prev_global_pos = global_position
 	bot_strafe_dir = 1.0 if (fighter_id % 2 == 0) else -1.0
 
+static func _get_neon_health_shader() -> Shader:
+	if _neon_health_shader == null:
+		_neon_health_shader = Shader.new()
+		_neon_health_shader.code = """
+shader_type spatial;
+render_mode cull_back, diffuse_burley, specular_schlick_ggx;
+
+uniform vec3 neon_color : source_color = vec3(0.0, 0.95, 1.0);
+uniform vec3 unlit_color : source_color = vec3(0.07, 0.08, 0.10);
+uniform float base_emission_energy = 1.45;
+uniform float lit_roughness = 0.18;
+uniform float lit_metallic = 0.10;
+uniform float foot_y = 0.0;
+uniform float head_top_y = 1.82;
+uniform float health_ratio = 1.0;
+uniform float hit_flash = 0.0;
+
+varying float v_world_y;
+
+void vertex() {
+	v_world_y = (MODEL_MATRIX * vec4(VERTEX, 1.0)).y;
+}
+
+void fragment() {
+	float body_span = max(head_top_y - foot_y, 0.4);
+	float norm_h = clamp((v_world_y - foot_y) / body_span, 0.0, 1.0);
+
+	// 100% health -> full glow feet to head; 50% -> feet to stomach; 5% -> feet only
+	float fill_edge = (health_ratio <= 0.001) ? -0.05 : (health_ratio * 1.02);
+	float glow_mask = 1.0 - smoothstep(fill_edge - 0.022, fill_edge + 0.018, norm_h);
+
+	// Crisp glowing meniscus band right at the health level line
+	float band_strength = 0.0;
+	if (health_ratio > 0.01 && health_ratio < 0.99) {
+		float dist_to_edge = abs(norm_h - fill_edge);
+		band_strength = smoothstep(0.032, 0.0, dist_to_edge) * 0.85;
+	}
+
+	vec3 lit_albedo = mix(neon_color, vec3(1.0), 0.15);
+	vec3 base_albedo = mix(unlit_color, lit_albedo, glow_mask);
+	vec3 base_emissive = neon_color * (base_emission_energy * glow_mask) + mix(neon_color, vec3(1.0), 0.5) * (base_emission_energy * band_strength);
+
+	// Whole-body flash when hit
+	vec3 flash_color = mix(neon_color, vec3(1.0), 0.78);
+	ALBEDO = mix(base_albedo, vec3(1.0), hit_flash * 0.85);
+	EMISSION = mix(base_emissive, flash_color * 4.2, hit_flash);
+	ROUGHNESS = mix(0.55, lit_roughness, max(glow_mask, hit_flash));
+	METALLIC = mix(0.25, lit_metallic, max(glow_mask, hit_flash));
+}
+"""
+	return _neon_health_shader
+
+func _create_stick_shader_material(col: Color, energy: float, rough: float, metal: float) -> ShaderMaterial:
+	var mat := ShaderMaterial.new()
+	mat.shader = _get_neon_health_shader()
+	mat.set_shader_parameter("neon_color", col)
+	mat.set_shader_parameter("unlit_color", Color(0.07, 0.08, 0.10))
+	mat.set_shader_parameter("base_emission_energy", energy)
+	mat.set_shader_parameter("lit_roughness", rough)
+	mat.set_shader_parameter("lit_metallic", metal)
+	mat.set_shader_parameter("foot_y", global_position.y)
+	mat.set_shader_parameter("head_top_y", global_position.y + 1.82)
+	mat.set_shader_parameter("health_ratio", clampf(health / MAX_HEALTH, 0.0, 1.0))
+	mat.set_shader_parameter("hit_flash", 0.0)
+	return mat
+
 func _build_neon_stick_figure() -> void:
 	stick_root = Node3D.new()
 	stick_root.name = "NeonStickBody"
 	add_child(stick_root)
 
-	# Outer glowing neon tube material (subtle, crisp neon emission without heavy bloom)
-	stick_material = StandardMaterial3D.new()
-	stick_material.albedo_color = neon_color.lightened(0.15)
-	stick_material.emission_enabled = true
-	stick_material.emission = neon_color
-	stick_material.emission_energy_multiplier = 1.45
-	stick_material.roughness = 0.18
-	stick_material.metallic = 0.1
+	# Outer glowing neon tube shader material (glow height tracks health; flashes on hit)
+	stick_material = _create_stick_shader_material(neon_color, 1.45, 0.18, 0.10)
 
-	# Subtle bright inner core material for joints, head visor & chest core
-	stick_core_material = StandardMaterial3D.new()
-	stick_core_material.albedo_color = neon_color.lightened(0.45)
-	stick_core_material.emission_enabled = true
-	stick_core_material.emission = neon_color.lightened(0.25)
-	stick_core_material.emission_energy_multiplier = 1.85
-	stick_core_material.roughness = 0.12
+	# Subtle bright inner core shader material for joints, head visor & chest core
+	stick_core_material = _create_stick_shader_material(neon_color.lightened(0.25), 1.85, 0.12, 0.10)
 
 	var limb_radius: float = 0.035
 	var joint_radius: float = 0.048
@@ -486,17 +546,81 @@ func _create_rifle_mesh_hierarchy(accent_color: Color, is_fp: bool) -> Node3D:
 			third_person_meshes.append(rail)
 		root.add_child(rail)
 
-	var sight := MeshInstance3D.new()
-	var sight_box := BoxMesh.new()
-	sight_box.size = Vector3(0.048, 0.036, 0.012)
-	sight.mesh = sight_box
-	sight.material_override = neon_rail_mat
-	sight.position = Vector3(0.0, 0.064, -0.14)
+	# 1.5x Reflex / Holographic Optic Sight (open-window housing centered at y = +0.080)
+	var optic_parts := [
+		[Vector3(0.038, 0.016, 0.115), Vector3(0.0, 0.050, -0.11), gun_metal],     # Riser base
+		[Vector3(0.008, 0.044, 0.115), Vector3(-0.025, 0.080, -0.11), gun_metal],  # Left hood wall
+		[Vector3(0.008, 0.044, 0.115), Vector3(0.025, 0.080, -0.11), gun_metal],   # Right hood wall
+		[Vector3(0.058, 0.008, 0.115), Vector3(0.0, 0.102, -0.11), gun_metal],     # Top hood bridge
+		[Vector3(0.004, 0.006, 0.095), Vector3(-0.030, 0.080, -0.11), neon_rail_mat], # Left neon accent
+		[Vector3(0.004, 0.006, 0.095), Vector3(0.030, 0.080, -0.11), neon_rail_mat]   # Right neon accent
+	]
+	for p in optic_parts:
+		var part := MeshInstance3D.new()
+		var part_box := BoxMesh.new()
+		part_box.size = p[0]
+		part.mesh = part_box
+		part.material_override = p[2]
+		part.position = p[1]
+		if is_fp:
+			part.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		else:
+			third_person_meshes.append(part)
+		root.add_child(part)
+
+	# Tinted glass optic lens
+	var lens_mat := StandardMaterial3D.new()
+	lens_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	lens_mat.albedo_color = Color(accent_color.r, accent_color.g, accent_color.b, 0.08)
+	lens_mat.roughness = 0.05
+	lens_mat.metallic = 0.15
+	lens_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	var lens := MeshInstance3D.new()
+	var lens_box := BoxMesh.new()
+	lens_box.size = Vector3(0.042, 0.036, 0.002)
+	lens.mesh = lens_box
+	lens.material_override = lens_mat
+	lens.position = Vector3(0.0, 0.080, -0.11)
 	if is_fp:
-		sight.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		lens.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	else:
-		third_person_meshes.append(sight)
-	root.add_child(sight)
+		third_person_meshes.append(lens)
+	root.add_child(lens)
+
+	# Glowing holographic center reticle inside the 1.5x sight window
+	if is_fp:
+		var ret_mat := StandardMaterial3D.new()
+		ret_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		ret_mat.albedo_color = accent_color.lightened(0.5)
+		ret_mat.emission_enabled = true
+		ret_mat.emission = accent_color.lightened(0.35)
+		ret_mat.emission_energy_multiplier = 3.2
+
+		var ret_dot := MeshInstance3D.new()
+		var dot_sphere := SphereMesh.new()
+		dot_sphere.radius = 0.0014
+		dot_sphere.height = 0.0028
+		ret_dot.mesh = dot_sphere
+		ret_dot.material_override = ret_mat
+		ret_dot.position = Vector3(0.0, 0.080, -0.112)
+		ret_dot.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		root.add_child(ret_dot)
+
+		var ret_ticks := [
+			[Vector3(0.007, 0.0009, 0.0009), Vector3(-0.0085, 0.080, -0.112)],
+			[Vector3(0.007, 0.0009, 0.0009), Vector3(0.0085, 0.080, -0.112)],
+			[Vector3(0.0009, 0.007, 0.0009), Vector3(0.0, 0.0885, -0.112)],
+			[Vector3(0.0009, 0.007, 0.0009), Vector3(0.0, 0.0715, -0.112)]
+		]
+		for t in ret_ticks:
+			var tick := MeshInstance3D.new()
+			var tick_box := BoxMesh.new()
+			tick_box.size = t[0]
+			tick.mesh = tick_box
+			tick.material_override = ret_mat
+			tick.position = t[1]
+			tick.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			root.add_child(tick)
 
 	return root
 
@@ -571,6 +695,9 @@ func _physics_process(delta: float) -> void:
 		if fp_flash_timer <= 0.0 and is_instance_valid(fp_muzzle_flash):
 			fp_muzzle_flash.visible = false
 			fp_muzzle_light.light_energy = 0.0
+
+	if hit_flash_timer > 0.0:
+		hit_flash_timer = maxf(0.0, hit_flash_timer - delta)
 
 	recoil_pitch_offset = move_toward(recoil_pitch_offset, 0.0, delta * deg_to_rad(6.0))
 
@@ -786,11 +913,13 @@ func _update_visuals_and_animations(delta: float) -> void:
 		var target_fov: float = ADS_FOV if is_ads else DEFAULT_FOV
 		camera.fov = lerpf(camera.fov, target_fov, clampf(delta * 14.0, 0.0, 1.0))
 
-		var bob_x := cos(anim_walk_phase) * 0.009 * clampf(speed_ratio, 0.0, 1.2)
-		var bob_y := absf(sin(anim_walk_phase)) * -0.012 * clampf(speed_ratio, 0.0, 1.2)
-		var base_pos := Vector3(0.0, -0.145, -0.32) if is_ads else Vector3(0.24, -0.21, -0.40)
+		var bob_scale := 0.25 if is_ads else 1.0
+		var bob_x := cos(anim_walk_phase) * 0.009 * clampf(speed_ratio, 0.0, 1.2) * bob_scale
+		var bob_y := absf(sin(anim_walk_phase)) * -0.012 * clampf(speed_ratio, 0.0, 1.2) * bob_scale
+		# In ADS, align the 1.5x optic window (local y = +0.080) dead-center with the camera
+		var base_pos := Vector3(0.0, -0.080, -0.22) if is_ads else Vector3(0.24, -0.21, -0.40)
 		var reload_dip := -0.14 * sin((1.0 - (reload_timer / RIFLE_RELOAD_TIME)) * PI) if is_reloading else 0.0
-		var kick_back := recoil_pitch_offset * 0.35
+		var kick_back := recoil_pitch_offset * (0.20 if is_ads else 0.35)
 
 		fp_rifle_pivot.position = fp_rifle_pivot.position.lerp(
 			base_pos + Vector3(bob_x, bob_y + reload_dip, kick_back),
@@ -798,9 +927,39 @@ func _update_visuals_and_animations(delta: float) -> void:
 		)
 		fp_rifle_pivot.rotation.x = lerpf(
 			fp_rifle_pivot.rotation.x,
-			(-0.45 if is_reloading else 0.0) + recoil_pitch_offset * 0.8,
+			(-0.45 if is_reloading else 0.0) + recoil_pitch_offset * (0.45 if is_ads else 0.8),
 			clampf(delta * 18.0, 0.0, 1.0)
 		)
+
+	_update_neon_health_and_flash()
+
+func _update_neon_health_and_flash() -> void:
+	if stick_material == null or stick_core_material == null:
+		return
+	var foot_y := global_position.y
+	if is_instance_valid(left_ankle_pivot) and is_instance_valid(right_ankle_pivot):
+		foot_y = minf(left_ankle_pivot.global_position.y, right_ankle_pivot.global_position.y) - 0.035
+	var head_top_y := foot_y + 1.82
+	if is_instance_valid(stick_head_pivot):
+		head_top_y = stick_head_pivot.global_position.y + 0.382
+
+	var hp_ratio := clampf(health / MAX_HEALTH, 0.0, 1.0)
+	var flash_w := clampf(hit_flash_timer / HIT_FLASH_DURATION, 0.0, 1.0)
+	# Ease-out flash curve so the initial impact pops sharply
+	var flash_intensity := flash_w * flash_w
+
+	for mat in [stick_material, stick_core_material]:
+		mat.set_shader_parameter("foot_y", foot_y)
+		mat.set_shader_parameter("head_top_y", head_top_y)
+		mat.set_shader_parameter("health_ratio", hp_ratio)
+		mat.set_shader_parameter("hit_flash", flash_intensity)
+
+	if is_instance_valid(stick_aura_light):
+		stick_aura_light.light_energy = 0.65 * maxf(hp_ratio, 0.08) + flash_intensity * 1.8
+		stick_aura_light.light_color = neon_color.lerp(Color.WHITE, flash_intensity * 0.75)
+
+func trigger_hit_flash(duration: float = HIT_FLASH_DURATION) -> void:
+	hit_flash_timer = maxf(hit_flash_timer, duration)
 
 func apply_human_pose(
 	phase: float,
@@ -1004,8 +1163,9 @@ func _pose_human_leg(
 func apply_look_delta(rel: Vector2) -> void:
 	if is_dead:
 		return
-	yaw -= rel.x * MOUSE_SENSITIVITY
-	pitch = clampf(pitch - rel.y * MOUSE_SENSITIVITY, deg_to_rad(-85.0), deg_to_rad(85.0))
+	var sens := MOUSE_SENSITIVITY / RIFLE_ZOOM_FACTOR if is_ads else MOUSE_SENSITIVITY
+	yaw -= rel.x * sens
+	pitch = clampf(pitch - rel.y * sens, deg_to_rad(-85.0), deg_to_rad(85.0))
 
 func start_reload() -> void:
 	if is_dead or is_reloading:
@@ -1099,6 +1259,8 @@ func take_damage(amount: float, attacker_id: int, attacker_name: String, hit_hea
 		final_health_dmg = amount - absorbed
 
 	health = maxf(0.0, health - final_health_dmg)
+	trigger_hit_flash(HIT_FLASH_DURATION * (1.25 if hit_head else 1.0))
+	_update_neon_health_and_flash()
 	damaged.emit(self, attacker_id, final_health_dmg, hit_head)
 
 	if health <= 0.0:
@@ -1135,6 +1297,8 @@ func respawn_at(spawn_transform: Transform3D) -> void:
 	is_reloading = false
 	is_dead = false
 	invuln_timer = SPAWN_INVULN_TIME
+	hit_flash_timer = 0.0
+	_update_neon_health_and_flash()
 
 	if not is_spectating:
 		col_shape.set_deferred("disabled", false)
